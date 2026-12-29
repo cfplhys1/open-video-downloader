@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>开源视频嗅探下载器</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { width: 420px; margin: 0; padding: 12px; font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    h1 { font-size: 14px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    h1 .acts { display: flex; gap: 6px; }
+    .muted { opacity: .62; font-size: 12px; }
+    .note { margin-top: 8px; padding: 8px; border-radius: 8px; background: rgba(43,108,176,.12); font-size: 12px; }
+    #list { max-height: 320px; overflow: auto; margin: 8px 0; }
+    .item { border: 1px solid rgba(128,128,128,.28); border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+    .url { word-break: break-all; font-family: ui-monospace, monospace; font-size: 11px; opacity: .82; }
+    .row { display: flex; gap: 8px; margin-top: 6px; align-items: center; }
+    .tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #2b6cb0; color: #fff; letter-spacing: .4px; }
+    .tag.file { background: #2f855a; }
+    .src { font-size: 11px; opacity: .7; cursor: help; }
+    button { padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(128,128,128,.4); background: transparent; cursor: pointer; font-size: 12px; }
+    button.primary { background: #2b6cb0; color: #fff; border-color: #2b6cb0; }
+    button.on { background: rgba(43,108,176,.18); border-color: #2b6cb0; }
+    input[type=text] { flex: 1; padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(128,128,128,.4); background: transparent; font-size: 12px; }
+    #status { min-height: 18px; font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
+    .err { color: #c53030; }
+    #diag { display: none; margin-top: 8px; border-top: 1px solid rgba(128,128,128,.25); padding-top: 8px; max-height: 220px; overflow: auto; }
+    .dhead { font-size: 11px; opacity: .6; margin-bottom: 6px; }
+    .drow { display: grid; grid-template-columns: 78px 110px 1fr; gap: 6px; font-size: 10.5px; padding: 2px 0; font-family: ui-monospace, monospace; }
+    .dt { opacity: .6; }
+    .dct { color: #2f855a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dct.warn { color: #c05621; font-weight: 600; }
+    .du { opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .foot { margin-top: 8px; opacity: .5; font-size: 11px; text-align: right; }
+  </style>
+</head>
+<body>
+  <h1>
+    嗅探到的流
+    <span class="acts">
+      <button id="diagBtn">诊断</button>
+      <button id="clear">清空</button>
+    </span>
+  </h1>
+
+  <div id="list"><div class="muted">播放页面里的视频后，这里会出现流</div></div>
+
+  <div class="row">
+    <input id="manual" type="text" placeholder="或粘贴 m3u8 地址" />
+    <button id="manualBtn">下载</button>
+  </div>
+
+  <div id="status"></div>
+  <div id="diag"></div>
+  <div class="foot">五路嗅探 · 后缀 / MIME / 字节 / 页面 / 直链 · v1.2.0</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
