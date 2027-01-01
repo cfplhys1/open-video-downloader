@@ -356,12 +356,15 @@ async function cleanupStaleRules() {
   try {
     // DNR 会话规则按扩展隔离，ID >= 1000 的都是本扩展创建的临时规则；
     // 不用 filterTags / Rule.tag，避免部分 Chrome/Edge 版本报 Unexpected property: 'tag'
+    // getSessionRules() 在 Chromium 里直接返回 Rule[]（不是 {rules}），两种形态都兼容
     const got = await chrome.declarativeNetRequest.getSessionRules();
-    const ids = (got?.rules || [])
+    const rules = Array.isArray(got) ? got : got?.rules || [];
+    const ids = rules
       .map((r) => r.id)
       .filter((id) => Number.isFinite(id) && id >= MIN_RULE_ID);
     if (ids.length) {
-      await chrome.declarativeNetRequest.removeSessionRules({ ruleIds: ids });
+      // MV3 没有 removeSessionRules，删除会话规则统一走 updateSessionRules({ removeRuleIds })
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: ids });
     }
     ids.forEach((id) => activeRules.delete(id));
   } catch (e) {
