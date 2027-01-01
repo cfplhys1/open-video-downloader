@@ -16,7 +16,7 @@ jobs:
       - name: Syntax check
         run: for f in *.js; do node --check "$f"; done
       - name: Run tests
-        run: node --test tests/
+        run: node --test "tests/**/*.test.mjs"
       - name: Package extension
         run: |
           rm -rf dist && mkdir -p dist/open-video-downloader
