@@ -1,4 +1,4 @@
-# 开源视频嗅探下载器 v1.2
+# 开源视频嗅探下载器 v1.3
 
 对标 CocoCut 的核心链路，全部用开源件自建：**多层嗅探 → 解析清单 → 拉分片（含 AES-128 解密）→ 拼接 → 交给浏览器下载**。
 
@@ -9,7 +9,7 @@
 3. 打开带视频的页面播放一下，点扩展图标
 4. 列表为空时先**刷新一次** —— 页面层脚本要在 `document_start` 接管才有效
 
-## 嗅探逻辑：四条通路
+## 嗅探逻辑：五条通路
 
 只要有一条命中就登记，互不依赖：
 
@@ -138,7 +138,7 @@ v0.9 在每个结果后面加了「复测」按钮：让页面自己创建 `<vid
 - 拼成 Blob 交给 background 落地，上限 2 GB，进度按 MB 显示
 - 4000 块硬上限，防止死循环
 
-代价：分段抓取是内存拼装，2 GB 以内可用，再大就不合适了。
+代价：分段抓取走 OPFS 流式写盘（v1.3 起），2 GB 以内可用，内存占用与分片大小相关而非文件总大小。
 
 ## 防盗链：下载后校验 + 换策略重试（v0.7）
 
@@ -171,7 +171,7 @@ v0.7 不再"探测一次就信"：
 
 拼完 Blob 在 offscreen 文档里调 `chrome.downloads.download` 会直接报 `Cannot read properties of undefined (reading 'download')` —— offscreen 文档只开放了极少数 API，`downloads` 不在其中。
 
-正确分工：**Blob 在 offscreen 里生成**（只有它支持 `URL.createObjectURL`），**下载交给 background**（它有 `downloads` 权限）。offscreen 把 `blob:` 地址 `sendMessage` 给 background，background 调 `chrome.downloads.download` 落地；blob URL 保留 10 分钟再 revoke，避免浏览器还在读的时候被回收。
+正确分工：**Blob/File 在 offscreen 里生成**（只有它支持 `URL.createObjectURL` 与 OPFS），**下载交给 background**（它有 `downloads` 权限）。offscreen 把 `blob:` 地址 `sendMessage` 给 background，background 调 `chrome.downloads.download` 落地；`downloads.onChanged` 确认落地后立刻通知 offscreen revoke 并删除 OPFS 临时文件，另有 60 秒兜底。
 
 顺带把 `saveAs: true` 加了降级：Service Worker 里带保存对话框偶尔会被拒，失败就退回默认下载目录。
 
@@ -197,17 +197,40 @@ media          application/octet-stream   cdn.example.com/v/9f3a
 2. **为什么用 DNR 改 referer**：`Referer` 是浏览器禁止脚本设置的请求头，写进 `fetch` headers 会被剥掉。只能靠 `declarativeNetRequest.updateSessionRules` 按目标域名临时加，完成即删。
 3. **为什么自己拼 IV**：`EXT-X-KEY` 未给 `IV` 时，规范要求用分片序号的 16 字节大端表示，写错就花屏或 `OperationError`。
 
+## v1.3：HLS 正确性、DASH、流式落盘与体验补齐
+
+**1. HLS 解析补全（修复静默产出坏文件的问题）** —— 解析逻辑抽到 `m3u8.js`：
+
+- `#EXT-X-MAP` 初始化段：fMP4/CMAF 分片前先写入 `init.mp4`，输出 `.mp4`
+- 分片级 `#EXT-X-KEY` 快照：中途换 KEY 或 `METHOD=NONE` 不会解错；`SAMPLE-AES` / 非 `identity` KEYFORMAT 直接报「不支持」，不再静默产出乱码
+- `#EXT-X-BYTERANGE`：单文件分片按 `Range` 拉取，缺省 offset 自动续接
+- 主清单 `AUDIO` 组：视频与默认音轨分别装配、分别保存（暂不封装合轨）
+- 无 `#EXT-X-ENDLIST` 判定为直播：按当前分片抓快照并在完成提示中注明
+- `CryptoKey` 缓存，避免每片重复 `importKey`
+
+**2. 清晰度选择**：popup 点 HLS 下载时先调 `getVariants`，多码率主清单弹出「分辨率 · 带宽」按钮让用户选；选定后把该 variant 与默认音轨的地址交给 offscreen（`variantUrl` / `audioUrl`）。
+
+**3. DASH 下载** —— `dash.js` 为无依赖的轻量 MPD 解析（`SegmentTemplate` `$Number$`/`$Time$`/`$RepresentationID$`、`SegmentTimeline`、`SegmentList`、单文件 BaseURL），选最高带宽视频轨与音频轨，复用同一套装配管线，分别输出 `.mp4` 与 `.m4a`。`type="dynamic"` 直播 MPD 明确拒绝。
+
+**4. OPFS 流式落盘** —— offscreen 用 `navigator.storage.getDirectory()` 把分片按序写入临时文件，完成后以 `File` 作 Blob 片段交给 `downloads`；下载落地（`downloads.onChanged`）后通知 offscreen revoke 并删除 OPFS 临时文件。内存中最多驻留乱序完成的少量分片，不再整文件堆在内存。
+
+**5. 体验与工程** ——
+- 完成/失败发系统通知（`notifications` 权限 + `icons/icon128.png`）
+- 诊断面板新增「导出诊断」：一键把流列表与最近媒体请求复制为 JSON
+- 主世界 hook 用 `WeakMap` + 覆写 `Function.prototype.toString` 遮蔽包装函数特征（只能抬高检测成本）
+- 补齐 `icons/`（16/32/48/128）、`LICENSE`、`CHANGELOG.md` 与 CI
+
 ## 能力边界
 
-**能做**：HLS 主清单自动选最高码率、并发 4 路拉片、AES-128 解密、TS / fMP4 顺序拼接、带 cookie 鉴权分片、失败重试 3 次。
+**能做**：五路嗅探；HLS 主清单多码率可选（含最高码率默认）、`EXT-X-MAP` fMP4、`EXT-X-BYTERANGE`、分片级 AES-128、独立音轨分别保存、直播快照；DASH（静态 VOD，SegmentTemplate/SegmentTimeline/SegmentList）；并发 4 路拉片、失败重试 3 次；OPFS 流式写盘；直链防盗链多段回退与页面身份下载。
 
 **不能做**：
 
-1. **DASH 只嗅探不下载** —— 要接 `dash.js` 的 MPD 解析与 `SegmentTemplate` 计算
-2. **分离的音视频轨不会合** —— 只下你点的那条，补法是用 `mediabunny`（WebCodecs，无需 SharedArrayBuffer）封装
-3. **MSE 分片流** —— 没有清单，得抓分片重建，工作量另一档
+1. **音视频不封装合轨** —— 视频轨与音频轨分别保存为两个文件；需要单文件时请用 `mediabunny`（WebCodecs）或 ffmpeg 再封装
+2. **TS → MP4 重封装未集成** —— TS 结果仍以 `.ts` 保存，部分播放器/平台不认
+3. **DASH 动态直播（`type="dynamic"`）与 MSE 分片流** —— 前者直接拒绝，后者没有清单需抓分片重建
 4. **DRM（Widevine / PlayReady / SAMPLE-AES）** —— 不是参数问题，不碰
-5. **大文件吃内存** —— 应改 `FileSystemWritableFileStream` 边下边写
+5. **页面内 `<video>` 只认播放器请求特征（Sec-Fetch-Dest）** —— 浏览器不允许改，仍绕不过
 
 ## 合规
 
@@ -215,4 +238,4 @@ media          application/octet-stream   cdn.example.com/v/9f3a
 
 ## 路线图
 
-`mediabunny 合轨` → `FileSystemWritableFileStream 落盘` → `dash.js 支持 MPD` → `EXT-X-MAP 初始化段` → `MSE 分片重建`
+`mediabunny 合轨 / TS→MP4 重封装` → `MSE 分片重建` → `optional_host_permissions 按站点授权`

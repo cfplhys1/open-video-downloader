@@ -1,4 +1,4 @@
-// popup.js — v1.2.0：五路嗅探结果 + MSE 提示 + 诊断面板 + 进度恢复
+// popup.js — v1.3.0：五路嗅探结果 + 清晰度选择 + 诊断面板 + 导出诊断 + 进度恢复
 
 const listEl = document.getElementById('list');
 const statusEl = document.getElementById('status');
@@ -147,11 +147,61 @@ function showPageFallback(url, reason, mode = 'both') {
   statusEl.after(box);
 }
 
-function startDownload(url, type) {
-  if (type === 'dash' || url.split('?')[0].toLowerCase().endsWith('.mpd')) {
-    setStatus('DASH (.mpd) 暂未实现，见 README 路线图', true);
-    return;
+function fmtBw(bw) {
+  if (!bw) return '';
+  return bw >= 1e6 ? (bw / 1e6).toFixed(1) + ' Mbps' : Math.round(bw / 1000) + ' kbps';
+}
+
+function clearQualityBox() {
+  const old = document.getElementById('qualityBox');
+  if (old) old.remove();
+}
+
+function renderQualityChoices(variants, origUrl, kind) {
+  clearQualityBox();
+  const box = document.createElement('div');
+  box.id = 'qualityBox';
+  box.className = 'row';
+  box.style.flexWrap = 'wrap';
+  const label = document.createElement('span');
+  label.className = 'src';
+  label.textContent = '选择清晰度：';
+  box.append(label);
+  for (const v of variants) {
+    const b = document.createElement('button');
+    const res = v.resolution || (v.height ? `${v.width}x${v.height}` : '');
+    const bw = fmtBw(v.bw);
+    b.textContent = [res, bw].filter(Boolean).join(' · ') || '线路';
+    b.onclick = () => {
+      clearQualityBox();
+      startHlsDownload(v.url, v.audioUrl || '', kind, origUrl);
+    };
+    box.append(b);
   }
+  statusEl.after(box);
+}
+
+function startHlsDownload(variantUrl, audioUrl, kind, origUrl) {
+  setStatus('开始下载…');
+  chrome.runtime.sendMessage(
+    {
+      type: 'download',
+      url: variantUrl || origUrl || '',
+      variantUrl: variantUrl || '',
+      audioUrl: audioUrl || '',
+      kind: kind || 'hls',
+      referer: pageReferer,
+      title: pageTitle,
+      tabId: activeTabId,
+    },
+    (res) => {
+      if (res && res.ok === false) setStatus('启动失败：' + res.error, true);
+    }
+  );
+}
+
+function startDownload(url, type) {
+  clearQualityBox();
 
   // 直链媒体：浏览器原生下载，支持断点与大文件
   if (type === 'file') {
@@ -182,13 +232,30 @@ function startDownload(url, type) {
     return;
   }
 
-  setStatus('开始下载…');
-  chrome.runtime.sendMessage(
-    { type: 'download', url, referer: pageReferer, title: pageTitle, tabId: activeTabId },
-    (res) => {
-      if (res && res.ok === false) setStatus('启动失败：' + res.error, true);
+  // DASH：由 offscreen 解析 MPD 并按分片装配
+  if (type === 'dash' || /\.mpd(\?|#|$)/i.test(url)) {
+    setStatus('开始下载 DASH…');
+    chrome.runtime.sendMessage(
+      { type: 'download', url, kind: 'dash', referer: pageReferer, title: pageTitle, tabId: activeTabId },
+      (res) => {
+        if (res && res.ok === false) setStatus('启动失败：' + res.error, true);
+      }
+    );
+    return;
+  }
+
+  // HLS：先看是否多码率主清单，多码率让用户选清晰度
+  setStatus('读取清晰度列表…');
+  chrome.runtime.sendMessage({ type: 'getVariants', url }, (vr) => {
+    if (vr?.ok && vr.master && Array.isArray(vr.variants) && vr.variants.length > 1) {
+      setStatus('检测到多码率，请选择清晰度');
+      renderQualityChoices(vr.variants, url, 'hls');
+      return;
     }
-  );
+    const v = vr?.ok && vr.master && vr.variants?.[0];
+    if (v) startHlsDownload(v.url, v.audioUrl || '', 'hls', url);
+    else startHlsDownload(url, '', 'hls', url);
+  });
 }
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -326,4 +393,27 @@ async function restoreJob(tabId) {
     if (!v) return;
     startDownload(v, v.includes('.mpd') ? 'dash' : 'hls');
   };
+
+  const exportBtn = document.getElementById('exportBtn');
+  if (exportBtn) {
+    exportBtn.onclick = () => {
+      chrome.runtime.sendMessage({ type: 'getDebug', tabId: activeTabId }, (res) => {
+        chrome.runtime.sendMessage({ type: 'getStreams', tabId: activeTabId }, async (sres) => {
+          const data = {
+            at: new Date().toISOString(),
+            tabUrl: pageReferer,
+            title: pageTitle,
+            streams: sres?.streams ?? [],
+            debug: res?.rows ?? [],
+          };
+          try {
+            await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
+            setStatus('诊断 JSON 已复制到剪贴板');
+          } catch (e) {
+            setStatus('复制失败：' + e, true);
+          }
+        });
+      });
+    };
+  }
 })();

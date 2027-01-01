@@ -1,7 +1,10 @@
-// background.js — v1.2.0
+// background.js — v1.3.0
 // 五路嗅探：URL 后缀 → 响应头 MIME → 字节探测 → 页面主世界 hook → 直链识别
 // 页面层还会上报：video.src 被设置的地址、MSE 使用迹象
 // 所有结果落 chrome.storage.session，SW 被回收也不丢
+
+// 复用 HLS 解析（多码率/音轨选择）；测试环境中解析函数由外部先加载
+if (typeof importScripts === 'function') importScripts('m3u8.js');
 
 const STORAGE_KEY = 'streams:v3';
 const DEBUG_KEY = 'debug:v1';
@@ -27,6 +30,23 @@ const reportRate = new Map(); // tabId -> { t, n }
 function debugWarn(tag, err) {
   if (!debugEnabled) return;
   console.warn('[ccdl:' + tag + ']', err);
+}
+
+// 长任务完成后系统通知（用户最小化浏览器时也能知道）
+function notify(title, message) {
+  try {
+    if (!chrome.notifications?.create) return;
+    Promise.resolve(
+      chrome.notifications.create({
+        type: 'basic',
+        iconUrl: chrome.runtime.getURL ? chrome.runtime.getURL('icons/icon128.png') : 'icons/icon128.png',
+        title,
+        message: String(message || '').slice(0, 120) || title,
+      })
+    ).catch((e) => debugWarn('notify', e));
+  } catch (e) {
+    debugWarn('notify', e);
+  }
 }
 
 function randomNonce() {
@@ -799,6 +819,41 @@ on('getStreams', async (msg) => {
   return { streams: list, mse: !!mseByTab[msg.tabId] };
 });
 
+// 拉取主清单并列出可选的清晰度（含独立音轨地址），供 popup 画选择按钮
+on('getVariants', async (msg) => {
+  const url = String(msg?.url || '');
+  if (!/^https?:/i.test(url)) return { ok: false, error: '无效地址' };
+  try {
+    const res = await fetch(url, { credentials: 'include', cache: 'no-store' });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const text = await res.text();
+    if (!/#EXTM3U/.test(text)) return { ok: true, master: false, variants: [] };
+    const master = parseMaster(text, url);
+    if (!master.variants.length) return { ok: true, master: false, variants: [] };
+    const variants = master.variants
+      .slice()
+      .sort((a, b) => b.bw - a.bw)
+      .map((v) => {
+        const tracks = master.audio?.[v.audioGroup] || [];
+        const t = tracks.find((x) => x.isDefault) || tracks[0] || null;
+        return {
+          url: v.url,
+          bw: v.bw,
+          resolution: v.resolution,
+          width: v.width,
+          height: v.height,
+          frameRate: v.frameRate,
+          codecs: v.codecs,
+          audioGroup: v.audioGroup,
+          audioUrl: t ? t.url : '',
+        };
+      });
+    return { ok: true, master: true, variants };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+});
+
 on('getDebug', async (msg) => {
   await ensureReady();
   const rows = debugRing.filter((r) => r.tabId === msg.tabId).slice(-40).reverse();
@@ -1026,6 +1081,11 @@ for (const type of ['progress', 'done', 'error']) {
         at: Date.now(),
       };
       await chrome.storage.session.set({ [key]: state }).catch(() => {});
+    }
+    if (type === 'done') {
+      notify('下载完成', msg.note || '视频已交给浏览器保存');
+    } else if (type === 'error') {
+      notify('下载失败', msg.error || '未知错误');
     }
     await chrome.runtime.sendMessage({ ...msg, target: 'popup' }).catch(() => {});
     return { ok: true };

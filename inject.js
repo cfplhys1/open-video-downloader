@@ -1,4 +1,4 @@
-// inject.js — 页面主世界 hook（v1.2.0）
+// inject.js — 页面主世界 hook（v1.3.0，含 toString 遮蔽）
 // fetch / XHR / video.src / setAttribute / MSE 探测 / 响应体字节嗅探 / DOM 与 Performance 兜底
 
 (() => {
@@ -15,6 +15,24 @@
 
   const RE_URL = /\.(m3u8|mpd)(\?|#|$)/i;
   const RE_NAME = /(playlist|manifest|master|index)\.(json|m3u8|mpd)(\?|#|$)/i;
+
+  // 反检测：让人从外层看 toString() / Function.prototype.toString.call(fn) 仍得到原生函数文本
+  // 注：只能抬高检测成本，页面在更底层的手段下仍可能察觉运行时差异
+  const nativeToString = Function.prototype.toString;
+  const masked = new WeakMap();
+  const maskNative = (wrapped, orig) => {
+    try {
+      if (typeof wrapped === 'function' && typeof orig === 'function') masked.set(wrapped, orig);
+    } catch {}
+  };
+  try {
+    const patchedToString = function toString() {
+      const orig = masked.get(this);
+      return nativeToString.call(orig || this);
+    };
+    masked.set(patchedToString, nativeToString);
+    Function.prototype.toString = patchedToString;
+  } catch {}
 
   function debugWarn(tag, err) {
     if (window.__ccdlDebug) console.warn('[ccdl:' + tag + ']', err);
@@ -179,6 +197,7 @@
       }).catch((e) => debugWarn('fetch:orig', e));
       return p;
     };
+    maskNative(window.fetch, origFetch);
   }
 
   /* ---------------- XMLHttpRequest ---------------- */
@@ -197,6 +216,7 @@
       }
       return origOpen.apply(this, arguments);
     };
+    maskNative(XHR.prototype.open, origOpen);
 
     XHR.prototype.send = function () {
       try {
@@ -222,6 +242,7 @@
       } catch {}
       return origSend.apply(this, arguments);
     };
+    maskNative(XHR.prototype.send, origSend);
   }
 
   /* ---------------- video.src / setAttribute：绕过 fetch 的取流 ---------------- */
@@ -229,21 +250,25 @@
   try {
     const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
     if (desc && desc.set) {
+      const newGet = function () {
+        return desc.get.call(this);
+      };
+      const newSet = function (v) {
+        try {
+          if (v && typeof v === 'string') {
+            if (/^blob:/i.test(v)) reportMse();
+            else report(v, '', 'media');
+          }
+        } catch {}
+        return desc.set.call(this, v);
+      };
+      maskNative(newGet, desc.get);
+      maskNative(newSet, desc.set);
       Object.defineProperty(HTMLMediaElement.prototype, 'src', {
         configurable: true,
         enumerable: desc.enumerable,
-        get() {
-          return desc.get.call(this);
-        },
-        set(v) {
-          try {
-            if (v && typeof v === 'string') {
-              if (/^blob:/i.test(v)) reportMse();
-              else report(v, '', 'media');
-            }
-          } catch {}
-          return desc.set.call(this, v);
-        },
+        get: newGet,
+        set: newSet,
       });
     }
 
@@ -261,6 +286,7 @@
       } catch {}
       return origSetAttribute.apply(this, arguments);
     };
+    maskNative(Element.prototype.setAttribute, origSetAttribute);
   } catch {}
 
   /* ---------------- MSE 探测：说明这是分片流，没有 .m3u8 可取 ---------------- */
@@ -272,6 +298,7 @@
         reportMse();
         return origAdd.apply(this, arguments);
       };
+      maskNative(MediaSource.prototype.addSourceBuffer, origAdd);
     }
   } catch {}
 
