@@ -58,7 +58,8 @@ function createMockChrome() {
       },
       async getSessionRules(opts = {}) {
         if ('filterTags' in opts) throw new Error("Unexpected property: 'filterTags'");
-        return { rules: [...dnrRules.values()] };
+        // 真实 Chromium 返回 Rule[]（不是 { rules }），mock 必须一致才能抓到形态不匹配
+        return [...dnrRules.values()];
       },
       async removeSessionRules({ ruleIds = [] }) {
         for (const id of ruleIds) dnrRules.delete(id);
